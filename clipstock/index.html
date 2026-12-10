@@ -2390,7 +2390,7 @@ body.imm:not(.chrome) .tabbar{transform:translateY(100%)}
   function openClaude(u) {
     const n = S.items.filter(x => grp(x) === "queue").length;
     window.open(u, "_blank", "noopener,noreferrer");
-    $("#mnote").textContent = `Claude.ai の要約ページを開きました（要約待ち ${n} 件）。動画を選んで要約すると、Notion に書き込まれます。終わったら、Mac の書き出しのあと、ここの「↻ 更新」で反映します。`;
+    $("#mnote").textContent = `Claude.ai の要約ページを開きました（要約待ち ${n} 件・動画とWeb記事）。動画・記事を選んで要約すると、Notion に書き込まれます。終わったら、Mac の書き出しのあと、ここの「↻ 更新」で反映します。`;
   }
   function claudeUrlDialog() {
     const cur = claudeUrl();
