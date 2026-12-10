@@ -144,8 +144,10 @@ ol#log li.err{color:var(--danger)}
   const SERVER = "Notion";
   // 取り込み元。web記事DBは列名が動画DBと同じで、題名の列だけ「タイトル」
   const SRC = {
-    video: { ds: "collection://3630e7a5-35dc-81e3-ad5b-000b1b10ef6d", title: "動画タイトル", label: "動画", noun: "動画" },
-    web:   { ds: "collection://4b10e7a5-35dc-82ea-b5dd-07b768c100b8", title: "タイトル",     label: "Web記事", noun: "記事" },
+    // view：各DBの保存済みビュー「生成待ち」（状態＝完了。web は処理中も入るので、ここで完了だけに絞る）。
+    //       ビューでの読み出しは、Notion の SQL・rows の回数制限（ワークスペース共通）を受けない
+    video: { ds: "collection://3630e7a5-35dc-81e3-ad5b-000b1b10ef6d", view: "view://3dc0e7a5-35dc-80aa-82f6-000c60d9cf5b", title: "動画タイトル", label: "動画", noun: "動画" },
+    web:   { ds: "collection://4b10e7a5-35dc-82ea-b5dd-07b768c100b8", view: "view://3dc0e7a5-35dc-80c8-be6f-000cceb0e025", title: "タイトル",     label: "Web記事", noun: "記事" },
   };
   const T = { q: "notion-query-data-sources", f: "notion-fetch", u: "notion-update-page" };
   const SOFT_LIMIT = 60000, MAX_PROMPT = 60000;
@@ -156,7 +158,7 @@ ol#log li.err{color:var(--danger)}
   const num = n => Number(n || 0).toLocaleString("ja-JP");
   const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-  const S = { items: [], sel: new Set(), running: false, stop: false, abort: null, demo: false, q: "", kind: "all", sort: "new", hideDup: true, fatal: "", doneCount: 0, runTotal: 0 };
+  const S = { items: [], sel: new Set(), running: false, stop: false, abort: null, demo: false, q: "", kind: "all", sort: "new", hideDup: true, fatal: "", doneCount: 0, runTotal: 0, sqlOff: false };
   let mcp = null, sample = null;
 
   /* ---------- 経過 ---------- */
@@ -188,40 +190,62 @@ ol#log li.err{color:var(--danger)}
   }
   function textsOf(x, out = []) { if (typeof x === "string") out.push(x); else if (Array.isArray(x)) x.forEach(v => textsOf(v, out)); else if (x && typeof x === "object") Object.values(x).forEach(v => textsOf(v, out)); return out; }
   async function call(tool, input, opts) { return mcp.callTool(SERVER, tool, input, opts); }
-  async function query(ds, sql) { const d = dataOf(await call(T.q, { data: { data_source_urls: [ds], mode: "sql", query: sql } })); return Array.isArray(d?.results) ? d.results : []; }
+  // Notion の「問い合わせ」回数の上限（SQL・rows はワークスペース共通）。当たったら、この画面ではもう SQL を使わない
+  const isLimit = e => /usage_limit|allowance|query data source usage/i.test(String((e && (e.message || e.code)) || ""));
+  async function query(ds, sql) {
+    if (S.sqlOff) throw Object.assign(new Error("Notion の SQL の回数上限のため、使っていません"), { code: "sql_off" });
+    try { const d = dataOf(await call(T.q, { data: { data_source_urls: [ds], mode: "sql", query: sql } })); return Array.isArray(d?.results) ? d.results : []; }
+    catch (e) { if (isLimit(e)) { S.sqlOff = true; e.limit = true; } throw e; }
+  }
+  async function viewAll(view) {            // 保存済みビューを、続きも含めて読む（最大500件）
+    const out = []; let cursor = "";
+    for (let i = 0; i < 5; i++) {
+      const d = dataOf(await call(T.q, { data: Object.assign({ mode: "view", view_url: view, page_size: 100 }, cursor ? { start_cursor: cursor } : {}) }, { cache: false }));
+      if (!d || !Array.isArray(d.results)) throw Object.assign(new Error("ビューの結果が読めませんでした。"), { code: "bad_shape" });
+      out.push(...d.results);
+      if (!d.has_more || !d.next_cursor) break;
+      cursor = d.next_cursor;
+    }
+    return out;
+  }
+  const unMd = s => String(s ?? "").replace(/\\([\\`*_{}\[\]()#+\-.!|>~<])/g, "$1");
   const idOf = url => (String(url).match(/([0-9a-f]{32})(?:[?#].*)?$/i) || [, String(url)])[1];
 
   /* ---------- 一覧を取る ---------- */
   const qList = s => `SELECT url, "userDefined:URL" AS vurl, "${s.title}" AS title, substr(createdTime,1,10) AS d, "原文文字数" AS chars FROM "${s.ds}" WHERE "状態" = '完了' ORDER BY createdTime DESC LIMIT 300`;
-  const qDone = s => `SELECT "userDefined:URL" AS vurl FROM "${s.ds}" WHERE "状態" = '要約済み' AND "userDefined:URL" IS NOT NULL LIMIT 2000`;
-  function markDups(items, doneKeys) {
+  function markDups(items) {
     const g = new Map();
     items.forEach(x => { x.dup = ""; const k = x.src + "|" + dupKey(x.vurl); x.key = dupKey(x.vurl) ? k : ""; if (x.key) (g.get(k) || g.set(k, []).get(k)).push(x); });
     for (const list of g.values()) { list.sort((a, b) => (a.d || "").localeCompare(b.d || "")); list.slice(1).forEach(x => { x.dup = `同じ${SRC[x.src].noun}が、ほかにもあります（古い方を残します）`; }); }
-    items.forEach(x => { if (!x.dup && x.key && doneKeys.has(x.key)) x.dup = `すでに要約済みの${SRC[x.src].noun}と同じです`; });
   }
   async function loadSource(src) {
     const s = SRC[src];
-    const rows = await query(s.ds, qList(s));
-    const done = new Set();
-    try { (await query(s.ds, qDone(s))).forEach(r => { const k = dupKey(r.vurl); if (k) done.add(src + "|" + k); }); }
-    catch (e) { if (FATAL.has(e && e.code)) throw e; log(`${s.label}：要約済みとの重複の確認は、できませんでした（${e.code || e.message}）。`, true); }
-    return { rows: rows.map(r => Object.assign(r, { src })), done };
+    let rows;
+    try {
+      rows = (await viewAll(s.view)).filter(r => unMd(r["状態"]) === "完了").map(r => ({
+        url: r.url, vurl: unMd(r["userDefined:URL"]), title: unMd(r[s.title]), d: String(r["作成日時"] || r.createdTime || "").slice(0, 10), chars: r["原文文字数"],
+      }));
+    } catch (e) {
+      if (FATAL.has(e && e.code)) throw e;
+      log(`${s.label}：保存済みビューから読めませんでした（${(e && (e.code || e.message)) || ""}）。SQL で読みます。`, true);
+      rows = await query(s.ds, qList(s));
+    }
+    return { rows: rows.map(r => Object.assign(r, { src })) };
   }
   async function load() {
     S.fatal = ""; banner("Notion から、要約待ちを取っています…", "");
     $("#reload").disabled = true;
     try {
-      let rows = [], doneKeys = new Set(), webNg = "";
+      let rows = [], webNg = "";
       if (S.demo) rows = demoRows();
       else {
-        const v = await loadSource("video"); rows = v.rows; doneKeys = v.done;
-        try { const w = await loadSource("web"); rows = rows.concat(w.rows); w.done.forEach(k => doneKeys.add(k)); }
+        const v = await loadSource("video"); rows = v.rows;
+        try { const w = await loadSource("web"); rows = rows.concat(w.rows); }
         catch (e) { if (FATAL.has(e && e.code)) throw e; webNg = e.code || e.message || String(e); log("Web記事DBは読めませんでした（" + webNg + "）。動画だけ表示します。", true); }
       }
       const old = new Map(S.items.map(x => [x.url, x]));
       S.items = rows.map(r => Object.assign({ url: r.url, id: idOf(r.url), src: r.src, vurl: r.vurl || "", title: r.title || "（題名なし）", d: r.d || "", chars: Number(r.chars) || 0, st: "idle", stage: "", result: null }, (old.get(r.url) && old.get(r.url).st === "ok") ? { st: "ok", result: old.get(r.url).result } : {}));
-      markDups(S.items, doneKeys);
+      markDups(S.items);
       S.sel = new Set([...S.sel].filter(id => S.items.some(x => x.id === id && !x.dup && x.st !== "ok")));
       const live = S.items.filter(x => !x.dup), dups = S.items.length - live.length;
       const nv = live.filter(x => x.src === "video").length, nw = live.filter(x => x.src === "web").length;
@@ -245,11 +269,12 @@ ol#log li.err{color:var(--danger)}
     else if (c === "approval_required" || c === "not_in_manifest" || c === "consent_required" || c === "not_granted") msg = `<b>${esc(what)}には、許可が必要です。</b>Claude.ai の確認で「許可」を選んでから、もう一度試してください。`;
     else if (c === "blocked_by_policy") msg = `<b>組織の設定で、このコネクタの操作が止められています。</b>`;
     else if (c === "rate_limited") msg = `<b>呼び出しが多すぎます。</b>少し待ってから、もう一度試してください。`;
+    else if (isLimit(e)) msg = `<b>Notion の「データベースへの問い合わせ（SQL）」の回数が、ワークスペースの上限に達しています（Notion 側の制限です）。</b>1時間ほどで戻ります。そのあと「もう一度試す」を押してください。`;
     else if (c === "server_unavailable" || c === "upstream_error") msg = `<b>Notion につながりませんでした（${esc(what)}）。</b>少し待って、もう一度試してください。`;
     else msg = `<b>${esc(what)}に失敗しました。</b>${esc(e && e.message || String(e))}`;
     if (FATAL.has(c)) S.fatal = c;
     banner(msg, "err", retry);
-    log(`${what}：${c || ""} ${e && e.message || ""}`.trim(), true);
+    log(`${what}：${c || ""} ${String(e && e.message || "").slice(0, 300)}`.trim(), true);
   }
 
   /* ---------- 表示 ---------- */
@@ -410,7 +435,11 @@ ${SPEC_TAIL}` };
   const VKEYS = ["要約", "マインドマップ", "分野別要約", "応用", "活用アイデア"];
   const normV = s => String(s).replace(/<br\s*\/?>/gi, "").replace(/\\[nrt]/g, "").replace(/[^\p{L}\p{N}]/gu, "");   // 読み直しの表示では、改行が <br /> に、# や [ に \ が付く
   async function verifyWritten(x, props) {
-    try {   // いちばん確か: Notion の保存値を SQL で直接読み、字数と末尾24字を比べる（表示の変換に左右されない）
+    // まずページを読み直して、各列の末尾が入っているか見る（notion-fetch は回数制限の対象外）
+    const back = normV(textsOf(dataOf(await call(T.f, { id: x.url }))).join("\n"));
+    const miss = VKEYS.filter(k => !back.includes(normV(props[k]).slice(-24)));
+    if (!miss.length) return miss;
+    try {   // 見つからない列があるときだけ: Notion の保存値を SQL で直接読み、字数と末尾24字を比べる（表示の変換に左右されない）
       const sel = VKEYS.map((k, i) => `length("${k}") AS l${i}, substr("${k}", -24) AS t${i}`).join(", ");
       const rows = await query(SRC[x.src].ds, `SELECT ${sel} FROM "${SRC[x.src].ds}" WHERE url = '${String(x.url).replace(/'/g, "''")}'`);
       if (rows.length === 1) {
@@ -418,11 +447,10 @@ ${SPEC_TAIL}` };
         if (!bad.length) return bad;
         // 字数が違っても、記号の扱い（空白・エスケープ）の差だけなら、文字だけで比べ直す
         const still = bad.filter(k => { const i = VKEYS.indexOf(k); return normV(rows[0]["t" + i] ?? "").slice(-8) !== normV(props[k]).slice(-8) || Number(rows[0]["l" + i]) < [...props[k]].length * 0.9; });
-        if (!still.length) return still;
+        return still.filter(k => miss.includes(k));
       }
     } catch (e) { if (e && FATAL.has(e.code)) throw e; }
-    const back = normV(textsOf(dataOf(await call(T.f, { id: x.url }))).join("\n"));   // SQL が使えないとき: ページを読み直して、末尾が入っているか見る
-    return VKEYS.filter(k => !back.includes(normV(props[k]).slice(-24)));
+    return miss;
   }
   async function writeAndVerify(x, o, nChars) {
     const props = { "要約": o.summary.trim(), "マインドマップ": o.mindmap.trim(), "分野別要約": o.fields.trim(), "応用": o.apply.trim(), "活用アイデア": o.ideas.trim(),
@@ -459,9 +487,10 @@ ${SPEC_TAIL}` };
       try { await runOne(x); ok++; log(`「${x.title.slice(0, 28)}」を要約済みにしました。`); }
       catch (e) {
         ng++; const c = e && e.code;
-        setItem(x, "ng", c === "cancelled" ? "止めました。" : (e && e.message) || String(e));
+        setItem(x, "ng", c === "cancelled" ? "止めました。" : isLimit(e) ? "Notion の問い合わせ回数の上限に当たりました（状態は「完了」のまま）。" : String((e && e.message) || e).slice(0, 300));
         log(`「${x.title.slice(0, 28)}」：${c || ""} ${(e && e.message) || ""}`.trim(), true);
         if (FATAL.has(c)) { fail(e, "要約"); break; }
+        if (isLimit(e)) { fail(e, "要約"); break; }
         if (c === "server_unavailable" || c === "upstream_error") { log("書き込みの結果が分かりません。Notion でこのページを確かめてから、やり直してください。", true); break; }
       }
       S.doneCount++; renderBar();
