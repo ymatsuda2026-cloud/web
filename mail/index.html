@@ -32,7 +32,6 @@
   .tag.high { background:#fee2e2; color:var(--warn); }
   .draft { white-space:pre-wrap; background:#f8fafc; border-radius:8px; padding:10px; font-size:14px; margin-top:6px; }
   .err { color:var(--warn); }
-  .hidden { display:none; }
 </style>
 </head>
 <body>
@@ -41,10 +40,9 @@
 
   <section class="card" id="tokenCard">
     <h2 style="font-size:15px;margin:0 0 8px;">1. GitHubトークン</h2>
-    <div class="drop" id="drop">トークンのファイルをここにドラッグ＆ドロップ<br><span class="muted">テキストファイル、または暗号化済みのファイル（.enc.json・パスフレーズが必要）</span><br><span class="muted">保存先はこのブラウザのみです（ページやリポジトリには保存されません）</span></div>
+    <div class="drop" id="drop">暗号化済みのトークンファイル（.enc.json）をドラッグ＆ドロップ（初回のみ）<br><span class="muted">パスフレーズを入力してから、ドロップしてください。保存先はこのブラウザのみで、トークンは暗号化された状態で保存されます。</span></div>
     <div class="row" style="margin-top:10px;">
       <span id="tokenState" class="muted">未登録</span>
-      <button class="ghost" id="encryptToken" type="button">暗号化して保存</button>
       <button class="ghost" id="clearToken" type="button">トークンを削除</button>
     </div>
   </section>
@@ -64,46 +62,50 @@
 <script>
 const REPO = "ymatsuda2026-cloud/data";
 const DIR = "mail";
-const TOKEN_KEY = "mailViewer.githubToken";
+const ENC_KEY = "mailViewer.encryptedToken"; // 暗号化済みトークン（平文は保存しない）
 const $ = (id) => document.getElementById(id);
 
+let currentToken = null; // このページの中だけに保持し、保存しない
+
 function setTokenState() {
-  const has = !!localStorage.getItem(TOKEN_KEY);
-  $("tokenState").textContent = has ? "登録済み（このブラウザ）" : "未登録";
+  if (currentToken) {
+    $("tokenState").textContent = "解除済み（このページを開いている間のみ）";
+  } else if (localStorage.getItem(ENC_KEY)) {
+    $("tokenState").textContent = "登録済み。パスフレーズで解除できます";
+  } else {
+    $("tokenState").textContent = "未登録";
+  }
 }
 
-async function readTokenFile(file) {
-  const text = (await file.text()).trim();
-  if (!text) throw new Error("ファイルが空です");
-  let token = text;
-  if (text.startsWith("{")) {
-    // 暗号化済みのトークンファイル（.enc.json）
-    const obj = JSON.parse(text);
-    if (!obj.enc) throw new Error("不明な形式のファイルです");
-    const pass = $("pass").value;
-    if (!pass) throw new Error("暗号化されたファイルです。パスフレーズを入力してからドロップしてください");
-    try {
-      token = (await decryptText(obj, pass)).trim();
-    } catch (e) {
-      throw new Error("復号に失敗しました（パスフレーズが違う可能性があります）");
-    }
+// 暗号化済みトークンを、パスフレーズで解除する
+async function unlockToken(passphrase) {
+  const stored = localStorage.getItem(ENC_KEY);
+  if (!stored) throw new Error("トークンが登録されていません");
+  try {
+    currentToken = (await decryptText(JSON.parse(stored), passphrase)).trim();
+  } catch (e) {
+    currentToken = null;
+    throw new Error("復号に失敗しました（パスフレーズが違う可能性があります）");
   }
-  localStorage.setItem(TOKEN_KEY, token);
   setTokenState();
 }
 
-async function exportEncryptedToken() {
-  const token = localStorage.getItem(TOKEN_KEY);
+// 初回登録：暗号化済みファイルを読み、パスフレーズで確認してから保存する
+async function registerTokenFile(file) {
+  const text = (await file.text()).trim();
+  if (!text.startsWith("{")) throw new Error("暗号化されたトークンファイル（.enc.json）を選んでください");
+  const obj = JSON.parse(text);
+  if (!obj.enc) throw new Error("不明な形式のファイルです");
   const pass = $("pass").value;
-  if (!token) throw new Error("先にトークンを登録してください");
-  if (pass.length < 8) throw new Error("パスフレーズは8文字以上にしてください");
-  const obj = await encryptText(token, pass);
-  const blob = new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = "github-token.enc.json";
-  a.click();
-  URL.revokeObjectURL(a.href);
+  if (!pass) throw new Error("先にパスフレーズを入力してからドロップしてください");
+  try {
+    currentToken = (await decryptText(obj, pass)).trim();
+  } catch (e) {
+    throw new Error("復号に失敗しました（パスフレーズが違う可能性があります）");
+  }
+  if (!currentToken) throw new Error("トークンが空です");
+  localStorage.setItem(ENC_KEY, JSON.stringify(obj));
+  setTokenState();
 }
 
 const drop = $("drop");
@@ -114,19 +116,15 @@ drop.addEventListener("drop", async (e) => {
   drop.classList.remove("over");
   const file = e.dataTransfer.files[0];
   if (!file) return;
-  try { await readTokenFile(file); } catch (err) { $("tokenState").innerHTML = `<span class="err">${err.message}</span>`; }
+  try { await registerTokenFile(file); } catch (err) { $("tokenState").innerHTML = `<span class="err">${esc(err.message)}</span>`; }
 });
-$("clearToken").addEventListener("click", () => { localStorage.removeItem(TOKEN_KEY); setTokenState(); });
-$("encryptToken").addEventListener("click", async () => {
-  try { await exportEncryptedToken(); } catch (err) { $("tokenState").innerHTML = `<span class="err">${err.message}</span>`; }
+$("clearToken").addEventListener("click", () => {
+  localStorage.removeItem(ENC_KEY);
+  currentToken = null;
+  setTokenState();
 });
 
 function b64ToBytes(b64) { return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)); }
-function bytesToB64(bytes) {
-  let s = "";
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s);
-}
 
 async function deriveKey(passphrase, salt, iterations, usage) {
   const baseKey = await crypto.subtle.importKey("raw", new TextEncoder().encode(passphrase), "PBKDF2", false, ["deriveKey"]);
@@ -134,15 +132,6 @@ async function deriveKey(passphrase, salt, iterations, usage) {
     { name: "PBKDF2", salt, iterations, hash: "SHA-256" },
     baseKey, { name: "AES-GCM", length: 256 }, false, [usage]
   );
-}
-
-async function encryptText(text, passphrase) {
-  const iterations = 210000;
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const key = await deriveKey(passphrase, salt, iterations, "encrypt");
-  const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(text));
-  return { enc: "aes-gcm-pbkdf2", iterations, salt: bytesToB64(salt), iv: bytesToB64(iv), data: bytesToB64(new Uint8Array(data)) };
 }
 
 async function decryptText(obj, passphrase) {
@@ -157,11 +146,10 @@ async function decryptIfNeeded(obj, passphrase) {
 }
 
 async function ghFetch(path, raw) {
-  const token = localStorage.getItem(TOKEN_KEY);
-  if (!token) throw new Error("トークンを登録してください");
+  if (!currentToken) throw new Error("パスフレーズで解除してください");
   const res = await fetch(`https://api.github.com/repos/${REPO}/contents/${path}`, {
     headers: {
-      "Authorization": `Bearer ${token}`,
+      "Authorization": `Bearer ${currentToken}`,
       "Accept": raw ? "application/vnd.github.raw" : "application/vnd.github+json",
     },
   });
@@ -204,11 +192,16 @@ function renderAccount(name, data) {
     </section>`;
 }
 
-$("load").addEventListener("click", async () => {
+async function loadMail() {
   const passphrase = $("pass").value;
   $("status").textContent = "取得中…";
   $("results").innerHTML = "";
   try {
+    if (!currentToken) {
+      if (!localStorage.getItem(ENC_KEY)) throw new Error("トークンが未登録です。暗号化ファイルをドロップしてください");
+      if (!passphrase) throw new Error("パスフレーズを入力してください");
+      await unlockToken(passphrase);
+    }
     const list = await ghFetch(DIR, false);
     const files = list.filter((f) => f.name.endsWith(".json"));
     if (!files.length) throw new Error("mail フォルダにJSONがありません");
@@ -225,9 +218,15 @@ $("load").addEventListener("click", async () => {
   } catch (err) {
     $("status").innerHTML = `<span class="err">${esc(err.message)}</span>`;
   }
-});
+}
+
+$("load").addEventListener("click", loadMail);
+$("pass").addEventListener("keydown", (e) => { if (e.key === "Enter") loadMail(); });
 
 setTokenState();
+if (localStorage.getItem(ENC_KEY)) {
+  $("status").textContent = "パスフレーズを入力して「最新のメール情報を取得」を押してください";
+}
 </script>
 </body>
 </html>
