@@ -41,9 +41,10 @@
 
   <section class="card" id="tokenCard">
     <h2 style="font-size:15px;margin:0 0 8px;">1. GitHubトークン</h2>
-    <div class="drop" id="drop">トークンのテキストファイルをここにドラッグ＆ドロップ<br><span class="muted">保存先はこのブラウザのみです（ページやリポジトリには保存されません）</span></div>
+    <div class="drop" id="drop">トークンのファイルをここにドラッグ＆ドロップ<br><span class="muted">テキストファイル、または暗号化済みのファイル（.enc.json・パスフレーズが必要）</span><br><span class="muted">保存先はこのブラウザのみです（ページやリポジトリには保存されません）</span></div>
     <div class="row" style="margin-top:10px;">
       <span id="tokenState" class="muted">未登録</span>
+      <button class="ghost" id="encryptToken" type="button">暗号化して保存</button>
       <button class="ghost" id="clearToken" type="button">トークンを削除</button>
     </div>
   </section>
@@ -74,8 +75,35 @@ function setTokenState() {
 async function readTokenFile(file) {
   const text = (await file.text()).trim();
   if (!text) throw new Error("ファイルが空です");
-  localStorage.setItem(TOKEN_KEY, text);
+  let token = text;
+  if (text.startsWith("{")) {
+    // 暗号化済みのトークンファイル（.enc.json）
+    const obj = JSON.parse(text);
+    if (!obj.enc) throw new Error("不明な形式のファイルです");
+    const pass = $("pass").value;
+    if (!pass) throw new Error("暗号化されたファイルです。パスフレーズを入力してからドロップしてください");
+    try {
+      token = (await decryptText(obj, pass)).trim();
+    } catch (e) {
+      throw new Error("復号に失敗しました（パスフレーズが違う可能性があります）");
+    }
+  }
+  localStorage.setItem(TOKEN_KEY, token);
   setTokenState();
+}
+
+async function exportEncryptedToken() {
+  const token = localStorage.getItem(TOKEN_KEY);
+  const pass = $("pass").value;
+  if (!token) throw new Error("先にトークンを登録してください");
+  if (pass.length < 8) throw new Error("パスフレーズは8文字以上にしてください");
+  const obj = await encryptText(token, pass);
+  const blob = new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "github-token.enc.json";
+  a.click();
+  URL.revokeObjectURL(a.href);
 }
 
 const drop = $("drop");
@@ -89,19 +117,43 @@ drop.addEventListener("drop", async (e) => {
   try { await readTokenFile(file); } catch (err) { $("tokenState").innerHTML = `<span class="err">${err.message}</span>`; }
 });
 $("clearToken").addEventListener("click", () => { localStorage.removeItem(TOKEN_KEY); setTokenState(); });
+$("encryptToken").addEventListener("click", async () => {
+  try { await exportEncryptedToken(); } catch (err) { $("tokenState").innerHTML = `<span class="err">${err.message}</span>`; }
+});
 
 function b64ToBytes(b64) { return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)); }
+function bytesToB64(bytes) {
+  let s = "";
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s);
+}
+
+async function deriveKey(passphrase, salt, iterations, usage) {
+  const baseKey = await crypto.subtle.importKey("raw", new TextEncoder().encode(passphrase), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey(
+    { name: "PBKDF2", salt, iterations, hash: "SHA-256" },
+    baseKey, { name: "AES-GCM", length: 256 }, false, [usage]
+  );
+}
+
+async function encryptText(text, passphrase) {
+  const iterations = 210000;
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await deriveKey(passphrase, salt, iterations, "encrypt");
+  const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(text));
+  return { enc: "aes-gcm-pbkdf2", iterations, salt: bytesToB64(salt), iv: bytesToB64(iv), data: bytesToB64(new Uint8Array(data)) };
+}
+
+async function decryptText(obj, passphrase) {
+  const key = await deriveKey(passphrase, b64ToBytes(obj.salt), obj.iterations, "decrypt");
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64ToBytes(obj.iv) }, key, b64ToBytes(obj.data));
+  return new TextDecoder().decode(plain);
+}
 
 async function decryptIfNeeded(obj, passphrase) {
   if (!obj.enc) return obj; // 平文のJSONはそのまま扱う
-  const enc = new TextEncoder();
-  const baseKey = await crypto.subtle.importKey("raw", enc.encode(passphrase), "PBKDF2", false, ["deriveKey"]);
-  const key = await crypto.subtle.deriveKey(
-    { name: "PBKDF2", salt: b64ToBytes(obj.salt), iterations: obj.iterations, hash: "SHA-256" },
-    baseKey, { name: "AES-GCM", length: 256 }, false, ["decrypt"]
-  );
-  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64ToBytes(obj.iv) }, key, b64ToBytes(obj.data));
-  return JSON.parse(new TextDecoder().decode(plain));
+  return JSON.parse(await decryptText(obj, passphrase));
 }
 
 async function ghFetch(path, raw) {
