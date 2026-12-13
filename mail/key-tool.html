@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>鍵・トークン暗号化ツール</title>
+<style>
+  body { margin:0; font-family:-apple-system,"Hiragino Sans","Yu Gothic",sans-serif; background:#f5f6f8; color:#1f2328; }
+  header { padding:16px 20px; background:#fff; border-bottom:1px solid #e4e7ec; }
+  h1 { font-size:18px; margin:0; }
+  main { padding:16px; max-width:680px; margin:0 auto; }
+  .card { background:#fff; border:1px solid #e4e7ec; border-radius:12px; padding:16px; margin-bottom:16px; }
+  h2 { font-size:15px; margin:0 0 8px; }
+  .drop { border:2px dashed #cbd2dc; border-radius:12px; padding:14px; text-align:center; color:#667085; background:#fafbfc; font-size:14px; margin-bottom:8px; }
+  .drop.over { border-color:#2563eb; color:#2563eb; }
+  input[type=password] { width:100%; padding:10px; border:1px solid #e4e7ec; border-radius:8px; font-size:16px; margin-bottom:8px; }
+  button { padding:10px 14px; border:0; border-radius:8px; background:#2563eb; color:#fff; font-size:15px; cursor:pointer; }
+  .muted { color:#667085; font-size:13px; }
+  .err { color:#dc2626; font-size:14px; }
+  .ok { color:#15803d; font-size:14px; }
+  pre { white-space:pre-wrap; background:#f8fafc; border-radius:8px; padding:10px; font-size:13px; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+</style>
+</head>
+<body>
+<header><h1>鍵・トークン暗号化ツール</h1></header>
+<main>
+
+  <section class="card">
+    <h2>1. 鍵を作る（初回のみ）</h2>
+    <p class="muted">公開鍵（public.json）と、パスフレーズで守った秘密鍵（private.enc.json）を作ります。通信はしません。</p>
+    <input type="password" id="kp1" placeholder="パスフレーズ（8文字以上）" autocomplete="new-password">
+    <input type="password" id="kp2" placeholder="パスフレーズ（もう一度）" autocomplete="new-password">
+    <div class="row"><button id="makeKeys" type="button">鍵を作成</button><span id="keyMsg"></span></div>
+  </section>
+
+  <section class="card">
+    <h2>2. GitHubトークンを暗号化</h2>
+    <div class="drop" id="dropToken">トークンのテキストファイルをドロップ</div>
+    <input type="password" id="tp" placeholder="パスフレーズ（8文字以上）" autocomplete="new-password">
+    <div class="row"><button id="makeToken" type="button">github-token.enc.json を作成</button><span id="tokenMsg"></span></div>
+  </section>
+
+  <section class="card">
+    <h2>3. 公開鍵で暗号化（動作確認用）</h2>
+    <div class="drop" id="dropPub">public.json をドロップ</div>
+    <div class="drop" id="dropPlain">暗号化するJSON（またはテキスト）をドロップ</div>
+    <div class="row"><button id="makeTest" type="button">test.enc.json を作成</button><span id="testMsg"></span></div>
+  </section>
+
+  <section class="card">
+    <h2>4. 復号テスト（動作確認用）</h2>
+    <div class="drop" id="dropPriv">private.enc.json をドロップ</div>
+    <div class="drop" id="dropEnc">test.enc.json をドロップ</div>
+    <input type="password" id="dp" placeholder="秘密鍵のパスフレーズ" autocomplete="off">
+    <div class="row"><button id="runDecrypt" type="button">復号する</button><span id="decMsg"></span></div>
+    <pre id="decOut"></pre>
+  </section>
+
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+const files = {}; // ドロップされたファイルの中身を保持（画面には出さない）
+
+function b64(buf) {
+  let s = "";
+  for (const b of new Uint8Array(buf)) s += String.fromCharCode(b);
+  return btoa(s);
+}
+function unb64(s) { return Uint8Array.from(atob(s), (c) => c.charCodeAt(0)); }
+function say(id, text, ok) { $(id).innerHTML = `<span class="${ok ? "ok" : "err"}">${text}</span>`; }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function download(name, obj) {
+  const blob = new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// ドロップ領域の設定：読み込んだ内容を files[key] に保持する
+function setupDrop(id, key) {
+  const el = $(id);
+  el.addEventListener("dragover", (e) => { e.preventDefault(); el.classList.add("over"); });
+  el.addEventListener("dragleave", () => el.classList.remove("over"));
+  el.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    el.classList.remove("over");
+    const file = e.dataTransfer.files[0];
+    if (!file) return;
+    files[key] = (await file.text()).trim();
+    el.textContent = `読み込み済み：${file.name}`;
+  });
+}
+["dropToken", "dropPub", "dropPlain", "dropPriv", "dropEnc"].forEach((id) => setupDrop(id, id));
+
+// パスフレーズでAES鍵を作る（PBKDF2 + AES-GCM）
+async function aesKey(pass, salt, iterations, usage) {
+  const base = await crypto.subtle.importKey("raw", enc.encode(pass), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey(
+    { name: "PBKDF2", salt, iterations, hash: "SHA-256" },
+    base, { name: "AES-GCM", length: 256 }, false, [usage]
+  );
+}
+async function passEncrypt(pass, bytes, label) {
+  const iterations = 210000;
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await aesKey(pass, salt, iterations, "encrypt");
+  const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, bytes);
+  return { enc: label, iterations, salt: b64(salt), iv: b64(iv), data: b64(data) };
+}
+async function passDecrypt(pass, obj) {
+  const key = await aesKey(pass, unb64(obj.salt), obj.iterations, "decrypt");
+  return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(obj.iv) }, key, unb64(obj.data)));
+}
+
+// 1. 鍵を作る
+$("makeKeys").addEventListener("click", async () => {
+  const p1 = $("kp1").value;
+  const p2 = $("kp2").value;
+  if (p1.length < 8) return say("keyMsg", "パスフレーズは8文字以上にしてください", false);
+  if (p1 !== p2) return say("keyMsg", "パスフレーズが一致しません", false);
+  const pair = await crypto.subtle.generateKey(
+    { name: "RSA-OAEP", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+    true, ["encrypt", "decrypt"]
+  );
+  const spki = await crypto.subtle.exportKey("spki", pair.publicKey);
+  const pkcs8 = await crypto.subtle.exportKey("pkcs8", pair.privateKey);
+  const privJson = await passEncrypt(p1, new Uint8Array(pkcs8), "pkcs8-aes-gcm-pbkdf2");
+  // 連続ダウンロードはブラウザにブロックされることがあるため、間隔を空けて保存する
+  download("public.json", { alg: "RSA-OAEP-SHA256", spki: b64(spki) });
+  await sleep(1200);
+  download("private.enc.json", privJson);
+  $("kp1").value = "";
+  $("kp2").value = "";
+  say("keyMsg", "2つのファイルを保存しました。ダウンロードの許可を求められた場合は「許可」を選んでください。private.enc.json が無い場合は、もう一度「鍵を作成」を押してください。", true);
+});
+
+// 2. トークンを暗号化（閲覧ページの形式）
+$("makeToken").addEventListener("click", async () => {
+  const pass = $("tp").value;
+  if (!files.dropToken) return say("tokenMsg", "先にトークンのファイルをドロップしてください", false);
+  if (pass.length < 8) return say("tokenMsg", "パスフレーズは8文字以上にしてください", false);
+  const obj = await passEncrypt(pass, enc.encode(files.dropToken), "aes-gcm-pbkdf2");
+  download("github-token.enc.json", obj);
+  files.dropToken = null;
+  $("tp").value = "";
+  $("dropToken").textContent = "トークンのテキストファイルをドロップ";
+  say("tokenMsg", "作成しました。元のテキストファイルは削除してください。", true);
+});
+
+// 3. 公開鍵で暗号化（データ用・自動集計と同じ方式）
+async function hybridEncrypt(pubJson, text) {
+  const pub = await crypto.subtle.importKey("spki", unb64(pubJson.spki), { name: "RSA-OAEP", hash: "SHA-256" }, true, ["encrypt"]);
+  const aes = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt"]);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, aes, enc.encode(text));
+  const rawAes = await crypto.subtle.exportKey("raw", aes);
+  const wrapped = await crypto.subtle.encrypt({ name: "RSA-OAEP" }, pub, rawAes);
+  return { enc: "rsa-oaep-aes-gcm", wrapped_key: b64(wrapped), iv: b64(iv), data: b64(data) };
+}
+$("makeTest").addEventListener("click", async () => {
+  if (!files.dropPub) return say("testMsg", "public.json をドロップしてください", false);
+  if (!files.dropPlain) return say("testMsg", "暗号化する内容をドロップしてください", false);
+  const obj = await hybridEncrypt(JSON.parse(files.dropPub), files.dropPlain);
+  download("test.enc.json", obj);
+  say("testMsg", "作成しました。", true);
+});
+
+// 4. 復号テスト（秘密鍵→AES鍵→データ）
+$("runDecrypt").addEventListener("click", async () => {
+  const pass = $("dp").value;
+  if (!files.dropPriv || !files.dropEnc) return say("decMsg", "private.enc.json と test.enc.json をドロップしてください", false);
+  if (!pass) return say("decMsg", "パスフレーズを入力してください", false);
+  try {
+    const pkcs8 = await passDecrypt(pass, JSON.parse(files.dropPriv));
+    const priv = await crypto.subtle.importKey("pkcs8", pkcs8, { name: "RSA-OAEP", hash: "SHA-256" }, false, ["decrypt"]);
+    const obj = JSON.parse(files.dropEnc);
+    const rawAes = await crypto.subtle.decrypt({ name: "RSA-OAEP" }, priv, unb64(obj.wrapped_key));
+    const aes = await crypto.subtle.importKey("raw", rawAes, { name: "AES-GCM" }, false, ["decrypt"]);
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(obj.iv) }, aes, unb64(obj.data));
+    $("decOut").textContent = dec.decode(plain);
+    say("decMsg", "復号できました。", true);
+  } catch (e) {
+    $("decOut").textContent = "";
+    say("decMsg", "復号に失敗しました（パスフレーズや、ファイルの組み合わせを確認してください）", false);
+  }
+});
+</script>
+</body>
+</html>
