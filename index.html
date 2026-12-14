@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>アプリ一覧</title>
+<style>
+  :root {
+    --bg:#f5f6f8; --card:#fff; --text:#1f2328; --muted:#667085; --line:#e4e7ec; --accent:#2563eb;
+  }
+  * { box-sizing:border-box; }
+  body {
+    margin:0;
+    font-family:-apple-system,"Hiragino Sans","Yu Gothic",sans-serif;
+    background:var(--bg); color:var(--text);
+  }
+  header { padding:20px; background:var(--card); border-bottom:1px solid var(--line); }
+  h1 { font-size:20px; margin:0 0 4px; }
+  header p { margin:0; color:var(--muted); font-size:13px; }
+  main { padding:16px; max-width:1200px; margin:0 auto; }
+  .grid {
+    display:grid;
+    grid-template-columns:repeat(auto-fill, minmax(360px, 1fr));
+    gap:20px;
+  }
+  .app-card {
+    background:var(--card);
+    border:1px solid var(--line);
+    border-radius:14px;
+    overflow:hidden;
+    display:flex;
+    flex-direction:column;
+  }
+  .app-head {
+    padding:14px 16px;
+    display:flex;
+    align-items:baseline;
+    justify-content:space-between;
+    gap:8px;
+    border-bottom:1px solid var(--line);
+  }
+  .app-head h2 { font-size:16px; margin:0; }
+  .app-head a {
+    font-size:13px;
+    color:var(--accent);
+    text-decoration:none;
+    white-space:nowrap;
+  }
+  .app-head a:hover { text-decoration:underline; }
+  .app-desc {
+    padding:0 16px 12px;
+    margin:0;
+    font-size:13px;
+    color:var(--muted);
+  }
+  .frame-wrap {
+    position:relative;
+    width:100%;
+    aspect-ratio:9 / 13;
+    background:#f0f2f5;
+    border-top:1px solid var(--line);
+  }
+  .frame-wrap iframe {
+    position:absolute;
+    inset:0;
+    width:100%;
+    height:100%;
+    border:0;
+  }
+  .tag {
+    display:inline-block;
+    font-size:11px;
+    padding:2px 8px;
+    border-radius:999px;
+    background:#eef2ff;
+    color:var(--accent);
+    margin-left:8px;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>アプリ一覧</h1>
+  <p>このリポジトリ内の各アプリを、実際に動く画面（埋め込み）つきで一覧にしています。各カードの「別窓で開く」からフル画面でも利用できます。</p>
+</header>
+
+<main>
+  <div class="grid">
+
+    <section class="app-card">
+      <div class="app-head">
+        <h2>書庫</h2>
+        <a href="books/index.html" target="_blank" rel="noopener">別窓で開く ↗</a>
+      </div>
+      <p class="app-desc">本棚・蔵書を管理するPWA。写真やPDFから本を登録できます。</p>
+      <div class="frame-wrap"><iframe src="books/index.html" loading="lazy" title="書庫"></iframe></div>
+    </section>
+
+    <section class="app-card">
+      <div class="app-head">
+        <h2>ClipStock</h2>
+        <a href="clipstock/index.html" target="_blank" rel="noopener">別窓で開く ↗</a>
+      </div>
+      <p class="app-desc">動画や記事を保存して要約・マーカー・タグ付けするPWA。</p>
+      <div class="frame-wrap"><iframe src="clipstock/index.html" loading="lazy" title="ClipStock"></iframe></div>
+    </section>
+
+    <section class="app-card">
+      <div class="app-head">
+        <h2>mindmap2</h2>
+        <a href="api/mindmap2/index.html" target="_blank" rel="noopener">別窓で開く ↗</a>
+      </div>
+      <p class="app-desc">マインドマップを作成・編集するツール。</p>
+      <div class="frame-wrap"><iframe src="api/mindmap2/index.html" loading="lazy" title="mindmap2"></iframe></div>
+    </section>
+
+    <section class="app-card">
+      <div class="app-head">
+        <h2>鍵・トークン暗号化ツール</h2>
+        <a href="key/index.html" target="_blank" rel="noopener">別窓で開く ↗</a>
+      </div>
+      <p class="app-desc">公開鍵・秘密鍵の作成や、トークンの暗号化・復号を行うツール。通信はしません。</p>
+      <div class="frame-wrap"><iframe src="key/index.html" loading="lazy" title="鍵・トークン暗号化ツール"></iframe></div>
+    </section>
+
+    <section class="app-card">
+      <div class="app-head">
+        <h2>メール受信状況<span class="tag">GitHub連携</span></h2>
+        <a href="mail/index.html" target="_blank" rel="noopener">別窓で開く ↗</a>
+      </div>
+      <p class="app-desc">暗号化されたトークン・秘密鍵を読み込んで、メールの受信状況を確認するビューア。</p>
+      <div class="frame-wrap"><iframe src="mail/index.html" loading="lazy" title="メール受信状況"></iframe></div>
+    </section>
+
+    <section class="app-card">
+      <div class="app-head">
+        <h2>X自動ポスト</h2>
+        <a href="post/index.html" target="_blank" rel="noopener">別窓で開く ↗</a>
+      </div>
+      <p class="app-desc">Xへの投稿案をボード形式で管理し、AI生成画面と連携するツール。</p>
+      <div class="frame-wrap"><iframe src="post/index.html" loading="lazy" title="X自動ポスト"></iframe></div>
+    </section>
+
+  </div>
+</main>
+
+</body>
+</html>
