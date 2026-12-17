@@ -608,6 +608,21 @@ def absolute_image(src, base_url):
 
 PAGE_QUERY_KEYS = ("page", "p", "pg", "pagenum", "page_no")
 PAGE_PATH_RE = re.compile(r"(?i)/(?:page|p)/(\d+)(/?)$")
+# 共有・計測用に付くだけのクエリ。これが残っていると、ページ送りのリンク（付いていない）と
+# 同じ記事だと判定できず、2ページ目以降を取りこぼす（例: Google Discover の ?shem=...）
+TRACKING_QUERY_RE = re.compile(
+    r"(?i)^(shem|utm_\w+|fbclid|gclid|dclid|yclid|msclkid|igshid|mc_cid|mc_eid|_ga|_gl|"
+    r"ref_src|ref_url|cmpid|ncid|smid|s_cid)$")
+
+
+def strip_tracking(url):
+    """共有・計測用のクエリ（shem・utm_* など）を除いたURLを返す。"""
+    parts = urlsplit(url or "")
+    if not parts.query:
+        return url
+    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
+             if not TRACKING_QUERY_RE.match(k)]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
 
 
 def page_number_of(url):
@@ -622,11 +637,11 @@ def page_number_of(url):
 
 def page_shape(url):
     """ページ番号を除いたURL。同じ連載のページかどうかの判定に使う。"""
-    parts = urlsplit(url)
+    parts = urlsplit(strip_tracking(url))
     query = [(k, v) for k, v in parse_qsl(parts.query)
              if not (k.lower() in PAGE_QUERY_KEYS and v.isdigit())]
     path = PAGE_PATH_RE.sub("/", parts.path)
-    return urlunsplit((parts.scheme, parts.netloc, path.rstrip("/"), urlencode(query), ""))
+    return urlunsplit((parts.scheme, parts.netloc.lower(), path.rstrip("/"), urlencode(sorted(query)), ""))
 
 
 def next_page_urls(current_url, soup):
@@ -673,6 +688,7 @@ def collect_articles(start_url, *, max_pages, delay):
     """
     articles, seen = [], set()
     got_html, last_error = False, None
+    start_url = strip_tracking(start_url)
     queue = [first_page_url(start_url)]
     if queue[0] != start_url:
         print(f"    → 1ページ目から取得します: {queue[0][:100]}")
@@ -691,11 +707,14 @@ def collect_articles(start_url, *, max_pages, delay):
                 queue.append(start_url)  # 1ページ目が無いサイトは元のURLで取り直す
             continue
         got_html = True
+        final_url = strip_tracking(final_url)
         seen.add(final_url)
         soup = make_soup(html)
         if soup is None:
             return [], None
 
+        # ページ送りのリンクは、本文の掃除（pager・pagination を消す）より前に拾っておく
+        nexts = next_page_urls(final_url, soup)
         title = extract_title(soup)
         drop_scripts(soup)
         container = pick_container(soup)
@@ -714,7 +733,7 @@ def collect_articles(start_url, *, max_pages, delay):
         })
         print(f"    ✅ {len(articles)}ページ目: {sum(len(t) for _, t in sections)}文字")
 
-        for nxt in next_page_urls(final_url, soup):
+        for nxt in nexts:
             if nxt not in seen and nxt not in queue:
                 queue.append(nxt)
     return articles, (None if got_html else last_error)
@@ -783,7 +802,7 @@ def process_page(page, *, set_status_name, force, max_pages, delay):
 
     new_title = articles[0]["title"] or None
     thumbnail = next((a["thumbnail"] for a in articles if a["thumbnail"]), None)
-    canonical = articles[0]["url"]
+    canonical = strip_tracking(articles[0]["url"])
     update_page_props(
         page_id,
         title=new_title,
