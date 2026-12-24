@@ -512,6 +512,7 @@ body.imm:not(.chrome) .tabbar{transform:translateY(100%)}
       <button data-f="todo">未変換<span class="n"></span></button>
       <button data-f="queue">要約待ち<span class="n"></span></button>
       <button data-f="done">要約済み<span class="n"></span></button>
+      <button data-f="fail">失敗<span class="n"></span></button>
       <button data-f="dup">重複<span class="n"></span></button>
     </div>
     <input type="search" id="mq" placeholder="タイトルで探す" aria-label="タイトルで探す">
@@ -1120,7 +1121,7 @@ body.imm:not(.chrome) .tabbar{transform:translateY(100%)}
   /* ---------- 変換管理 ---------- */
   function drawManage() {
     try { drawAiBtn(); } catch {}
-    const LBL = { todo: ["未変換", "todo"], queue: ["要約待ち", "queue"], done: ["要約済み", "done"], dup: ["重複", "dup"] };
+    const LBL = { todo: ["未変換", "todo"], queue: ["要約待ち", "queue"], done: ["要約済み", "done"], fail: ["失敗", "todo"], dup: ["重複", "dup"] };
     const q = S.mq.trim().toLowerCase();
     const all = S.items.slice().sort((a, b) => (b.c || "").localeCompare(a.c || ""));
     const n = g => all.filter(x => grp(x) === g).length;
@@ -1134,12 +1135,12 @@ body.imm:not(.chrome) .tabbar{transform:translateY(100%)}
       }
       const [lab, cls] = run === "run" ? ["要約中…", "queue"] : run === "err" ? ["失敗", "todo"] : (g === "todo" && x.st === "処理中") ? ["文字起こし中", "queue"] : LBL[g];
       const act = `<span class="racts">` + (g === "done" ? `<button class="tb" data-act="open" data-id="${x.id}">開く</button>`
-        : g === "queue" ? `<button class="tb" data-act="sum" data-id="${x.id}" ${run === "run" || S.busy ? "disabled" : ""}>要約する</button>`
+        : (g === "queue" || g === "fail") ? `<button class="tb" data-act="sum" data-id="${x.id}" ${run === "run" || S.busy ? "disabled" : ""}>要約する</button>`
         : `<button class="tb" disabled>待機中</button>`) + `</span>`;
-      return `<div class="row"><input type="checkbox" data-id="${x.id}" ${g === "todo" ? "disabled" : ""} ${S.sel.has(x.id) ? "checked" : ""} aria-label="選ぶ">${thumbBox(x)}<span><span class="t">${esc(x.t)}</span><br><span class="m">${esc(kindOf(x))} ・ ${md(x.c)} ・ ${esc(x.st)}</span></span><span class="badge ${cls}">${lab}</span>${act}</div>`;
+      return `<div class="row"><input type="checkbox" data-id="${x.id}" ${g === "todo" ? "disabled" : ""} ${S.sel.has(x.id) ? "checked" : ""} aria-label="選ぶ">${thumbBox(x)}<span><span class="t">${esc(x.t)}</span><br><span class="m">${esc(kindOf(x))} ・ ${md(x.c)} ・ ${esc(x.st)}${g === "fail" ? `<br><span class="dupnote">Claude.ai で失敗：${esc(x.fx)}</span>` : ""}</span></span><span class="badge ${cls}">${lab}</span>${act}</div>`;
     }).join("") || `<p class="empty">この条件のものはありません。</p>`;
     hydrateThumbs($("#mlist"));
-    const sumIds = [...S.sel].filter(id => { const x = S.byId.get(id); return x && ["queue", "done"].includes(grp(x)); });
+    const sumIds = [...S.sel].filter(id => { const x = S.byId.get(id); return x && ["queue", "done", "fail"].includes(grp(x)); });
     const dupIds = [...S.sel].filter(id => { const x = S.byId.get(id); return x && isDup(x); });
     $("#mGo").disabled = S.busy || !sumIds.length;
     $("#mGo").textContent = sumIds.length ? `選択を要約する（${sumIds.length}）` : "選択を要約する";
@@ -1185,7 +1186,7 @@ body.imm:not(.chrome) .tabbar{transform:translateY(100%)}
           ? await ollamaSummarize(x, ai, step => { $("#mnote").textContent = `${head}\n作成中：${step}（手元のモデルは時間がかかります。このまま開いておいてください）`; })
           : await gas("summarize", { pageId: x.id, source: x.src, ai: aiPayload(ai) }, { waits: [400, 1500] });
         if (r.truncated) bad.push(`${x.t}（文字起こしが長いため、先頭から一部だけで要約しました。「要約AI」の「読める長さ」を増やすと、より多く渡せます）`);
-        applySummary(x.id, r); S.bundles.delete(x.id); delete S.run[x.id]; S.sel.delete(x.id); ok++;
+        applySummary(x.id, r); delete x.fx; S.bundles.delete(x.id); delete S.run[x.id]; S.sel.delete(x.id); ok++;
         if (r.failed?.length) bad.push(`${x.t}（${r.failed.join("・")} は作れませんでした）`);
       } catch (e) {
         S.run[x.id] = "err"; const m = aiError(e.message, ai); bad.push(`${x.t}：${m}`);
@@ -2098,7 +2099,8 @@ body.imm:not(.chrome) .tabbar{transform:translateY(100%)}
     }
   }
   const isDup = x => !!x && S.dup.has(x.id);
-  const grp = x => isDup(x) ? "dup" : group(x.st);
+  // fail: Claude.ai の要約ページで失敗し、印が付いたもの（Mac の書き出しが index の fx に入れる）。要約待ちには数えない
+  const grp = x => isDup(x) ? "dup" : (x.st === "完了" && x.fx) ? "fail" : group(x.st);
 
   /* ---------- タグ(記録と同じ暗号化同期。Notion の「タグ」にも書き込む) ---------- */
   const effTags = x => { const o = RS.tags[x.id]; return o ? o.v : (x.tg || []); };

@@ -279,6 +279,9 @@ def dumps(obj) -> str:
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
+FAIL_RE = re.compile(r"^失敗（Claude\.ai）")
+
+
 def index_entry(it: dict, duration: int, has_tr: bool = False) -> dict:
     body = plain(it["summary"]).replace("\n", " ")[:240]
     return {
@@ -287,6 +290,9 @@ def index_entry(it: dict, duration: int, has_tr: bool = False) -> dict:
         "g": it["generated"], "d": duration, "s": body, "cat": it["category"], "tg": it["tags"],
         "h": {k: 1 for k, v in (("sm", it["summary"]), ("mm", it["mindmap"]), ("fl", it["fields"]),
                                 ("ap", it["apply"]), ("id", it["ideas"]), ("me", it["memo"]), ("tr", has_tr)) if v},
+        # Claude.ai の要約ページで失敗した印（要約モデル＝「失敗（Claude.ai）：理由」）。変換管理で「失敗」に数える
+        **({"fx": FAIL_RE.sub("", it["model"]).lstrip("：: ")[:200] or "理由の記録なし"}
+           if it["status"] == ST_DONE and FAIL_RE.match((it["model"] or "").strip()) else {}),
     }
 
 
