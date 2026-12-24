@@ -69,6 +69,7 @@ ul#list{list-style:none; margin:0; padding:0; display:grid; gap:8px}
 .tag.web{color:var(--web); border-color:var(--web)}
 .tag.long{color:var(--warn); border-color:var(--warn)}
 .tag.dup{color:var(--danger); border-color:var(--danger)}
+.tag.failed{color:var(--danger); border-color:var(--danger)}
 .stage{font-size:12.5px; color:var(--run); margin-top:6px; min-height:0}
 .stage:empty{display:none}
 .stage.ng{color:var(--danger)}
@@ -121,6 +122,7 @@ ol#log li.err{color:var(--danger)}
     <select id="kind" aria-label="種別"><option value="all">すべて</option><option value="video">動画</option><option value="web">Web記事</option></select>
     <select id="sort" aria-label="並び順"><option value="new">新しい順</option><option value="old">古い順</option><option value="short">短い順</option><option value="long">長い順</option></select>
     <label class="sw"><input type="checkbox" id="hideDup" checked>重複を隠す</label>
+    <label class="sw"><input type="checkbox" id="showFailed">前回失敗したものも出す</label>
     <span class="count" id="count"></span>
   </div>
   <ul id="list" aria-label="要約待ちの一覧"></ul>
@@ -158,7 +160,7 @@ ol#log li.err{color:var(--danger)}
   const num = n => Number(n || 0).toLocaleString("ja-JP");
   const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-  const S = { items: [], sel: new Set(), running: false, stop: false, abort: null, demo: false, q: "", kind: "all", sort: "new", hideDup: true, fatal: "", doneCount: 0, runTotal: 0, sqlOff: false };
+  const S = { items: [], sel: new Set(), running: false, stop: false, abort: null, demo: false, q: "", kind: "all", sort: "new", hideDup: true, showFailed: false, fatal: "", doneCount: 0, runTotal: 0, sqlOff: false };
   let mcp = null, sample = null;
 
   /* ---------- 経過 ---------- */
@@ -212,7 +214,12 @@ ol#log li.err{color:var(--danger)}
   const idOf = url => (String(url).match(/([0-9a-f]{32})(?:[?#].*)?$/i) || [, String(url)])[1];
 
   /* ---------- 一覧を取る ---------- */
-  const qList = s => `SELECT url, "userDefined:URL" AS vurl, "${s.title}" AS title, substr(createdTime,1,10) AS d, "原文文字数" AS chars FROM "${s.ds}" WHERE "状態" = '完了' ORDER BY createdTime DESC LIMIT 300`;
+  // Claude.ai で要約に失敗したものは、「要約モデル」に印を付けて、次から一覧に出さない（「前回失敗したものも出す」で出せる）。
+  // ほかの方法（ClipStock の変換管理など）で要約できれば、要約モデルが上書きされて印は消える
+  const FAIL_MARK = "失敗（Claude.ai）";
+  const FAIL_RE = /^失敗（Claude\.ai）/;
+  const isFailMark = m => FAIL_RE.test(String(m || "").trim());
+  const qList = s => `SELECT url, "userDefined:URL" AS vurl, "${s.title}" AS title, substr(createdTime,1,10) AS d, "原文文字数" AS chars, "要約モデル" AS model FROM "${s.ds}" WHERE "状態" = '完了' ORDER BY createdTime DESC LIMIT 300`;
   function markDups(items) {
     const g = new Map();
     items.forEach(x => { x.dup = ""; const k = x.src + "|" + dupKey(x.vurl); x.key = dupKey(x.vurl) ? k : ""; if (x.key) (g.get(k) || g.set(k, []).get(k)).push(x); });
@@ -223,7 +230,7 @@ ol#log li.err{color:var(--danger)}
     let rows;
     try {
       rows = (await viewAll(s.view)).filter(r => unMd(r["状態"]) === "完了").map(r => ({
-        url: r.url, vurl: unMd(r["userDefined:URL"]), title: unMd(r[s.title]), d: String(r["作成日時"] || r.createdTime || "").slice(0, 10), chars: r["原文文字数"],
+        url: r.url, vurl: unMd(r["userDefined:URL"]), title: unMd(r[s.title]), d: String(r["作成日時"] || r.createdTime || "").slice(0, 10), chars: r["原文文字数"], model: unMd(r["要約モデル"]),
       }));
     } catch (e) {
       if (FATAL.has(e && e.code)) throw e;
@@ -244,13 +251,13 @@ ol#log li.err{color:var(--danger)}
         catch (e) { if (FATAL.has(e && e.code)) throw e; webNg = e.code || e.message || String(e); log("Web記事DBは読めませんでした（" + webNg + "）。動画だけ表示します。", true); }
       }
       const old = new Map(S.items.map(x => [x.url, x]));
-      S.items = rows.map(r => Object.assign({ url: r.url, id: idOf(r.url), src: r.src, vurl: r.vurl || "", title: r.title || "（題名なし）", d: r.d || "", chars: Number(r.chars) || 0, st: "idle", stage: "", result: null }, (old.get(r.url) && old.get(r.url).st === "ok") ? { st: "ok", result: old.get(r.url).result } : {}));
+      S.items = rows.map(r => Object.assign({ url: r.url, id: idOf(r.url), src: r.src, vurl: r.vurl || "", title: r.title || "（題名なし）", d: r.d || "", chars: Number(r.chars) || 0, failed: isFailMark(r.model), failNote: isFailMark(r.model) ? String(r.model).replace(FAIL_RE, "").replace(/^[：:\s]+/, "") : "", st: "idle", stage: "", result: null }, (old.get(r.url) && old.get(r.url).st === "ok") ? { st: "ok", result: old.get(r.url).result } : {}));
       markDups(S.items);
-      S.sel = new Set([...S.sel].filter(id => S.items.some(x => x.id === id && !x.dup && x.st !== "ok")));
-      const live = S.items.filter(x => !x.dup), dups = S.items.length - live.length;
+      S.sel = new Set([...S.sel].filter(id => S.items.some(x => x.id === id && !x.dup && x.st !== "ok" && (S.showFailed || !x.failed))));
+      const live = S.items.filter(x => !x.dup && !x.failed), dups = S.items.filter(x => x.dup).length, fails = S.items.filter(x => x.failed && !x.dup).length;
       const nv = live.filter(x => x.src === "video").length, nw = live.filter(x => x.src === "web").length;
       banner(S.demo ? `<b>デモ表示です。</b>Claude.ai でこのページを開くと、あなたの Notion の要約待ちが出ます（ここの題名は見本で、実在しません）。`
-        : (S.items.length ? `要約待ちは <b>${num(live.length)}</b> 件です（動画 ${num(nv)}・Web記事 ${num(nw)}）${dups ? `。重複 ${num(dups)} 件は要約しません（ClipStock の変換管理で削除できます）` : ""}。${webNg ? "<br>Web記事DBは読めませんでした。Notion のコネクタに web DB を共有してください。" : ""}` : "要約待ちは、ありません。"),
+        : (S.items.length ? `要約待ちは <b>${num(live.length)}</b> 件です（動画 ${num(nv)}・Web記事 ${num(nw)}）${dups ? `。重複 ${num(dups)} 件は要約しません（ClipStock の変換管理で削除できます）` : ""}${fails ? `。前回 Claude.ai で失敗した ${num(fails)} 件は隠しています（「前回失敗したものも出す」で出せます）` : ""}。${webNg ? "<br>Web記事DBは読めませんでした。Notion のコネクタに web DB を共有してください。" : ""}` : "要約待ちは、ありません。"),
         S.items.length && !webNg ? "" : (webNg ? "err" : "ok"));
       log(`要約待ち ${S.items.length} 件を取りました（動画 ${S.items.filter(x => x.src === "video").length}・Web記事 ${S.items.filter(x => x.src === "web").length}）。`);
     } catch (e) { fail(e, "一覧を取る"); }
@@ -279,7 +286,7 @@ ol#log li.err{color:var(--danger)}
 
   /* ---------- 表示 ---------- */
   const sortFn = { new: (a, b) => (b.d || "").localeCompare(a.d || ""), old: (a, b) => (a.d || "").localeCompare(b.d || ""), short: (a, b) => a.chars - b.chars, long: (a, b) => b.chars - a.chars };
-  const shown = () => { const q = S.q.trim().toLowerCase(); return S.items.filter(x => (S.kind === "all" || x.src === S.kind) && (!S.hideDup || !x.dup) && (!q || x.title.toLowerCase().includes(q))).sort(sortFn[S.sort]); };
+  const shown = () => { const q = S.q.trim().toLowerCase(); return S.items.filter(x => (S.kind === "all" || x.src === S.kind) && (!S.hideDup || !x.dup) && (S.showFailed || !x.failed || x.st !== "idle") && (!q || x.title.toLowerCase().includes(q))).sort(sortFn[S.sort]); };
   const CHIP = { idle: ["待機中", ""], run: ["要約中", "run"], ok: ["要約済み", "ok"], ng: ["失敗", "ng"] };
   function rowHtml(x) {
     const [lab, cls] = x.dup ? ["重複", "ng"] : CHIP[x.st];
@@ -288,8 +295,9 @@ ol#log li.err{color:var(--danger)}
     return `<li class="row${S.sel.has(x.id) ? " sel" : ""}${x.dup ? " dup" : ""}" data-id="${esc(x.id)}">
       <label class="chk"><input type="checkbox" data-id="${esc(x.id)}" ${S.sel.has(x.id) ? "checked" : ""} ${dis} aria-label="${esc(x.title)} を選ぶ"></label>
       <div><div class="t">${esc(x.title)}</div>
-        <div class="m"><span class="tag kind${x.src === "web" ? " web" : ""}">${SRC[x.src].label}</span>${esc(md)}${md ? " ・ " : ""}${x.chars ? num(x.chars) + "字" : "字数は未取得"}${x.chars > 30000 ? '<span class="tag long">長い</span>' : ""}${x.dup ? `<span class="tag dup">重複</span>` : ""}</div>
+        <div class="m"><span class="tag kind${x.src === "web" ? " web" : ""}">${SRC[x.src].label}</span>${esc(md)}${md ? " ・ " : ""}${x.chars ? num(x.chars) + "字" : "字数は未取得"}${x.chars > 30000 ? '<span class="tag long">長い</span>' : ""}${x.dup ? `<span class="tag dup">重複</span>` : ""}${x.failed && x.st === "idle" ? `<span class="tag failed">前回失敗</span>` : ""}</div>
         ${x.dup ? `<div class="m">${esc(x.dup)}</div>` : ""}
+        ${x.failed && x.st === "idle" && x.failNote ? `<div class="m">前回の理由：${esc(x.failNote)}</div>` : ""}
         <div class="stage${x.st === "ng" ? " ng" : ""}" role="status">${esc(x.stage)}</div>
         ${x.result ? `<details class="res"><summary>要約の内容を見る</summary><div class="resbody">${esc(x.result.summary)}\n\n${esc(x.result.fields)}</div></details>` : ""}</div>
       <div class="side"><span class="chip ${cls}">${lab}</span>${S.demo ? "" : `<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">Notion</a>`}</div></li>`;
@@ -298,7 +306,9 @@ ol#log li.err{color:var(--danger)}
     const rows = shown();
     $("#list").innerHTML = rows.map(rowHtml).join("") || `<li class="empty">${S.items.length ? "この条件のものはありません。" : "まだ一覧がありません。"}</li>`;
     const dups = S.items.filter(x => x.dup && (S.kind === "all" || x.src === S.kind)).length;
-    $("#count").textContent = S.items.length ? `${num(rows.length)} 件を表示${dups && S.hideDup ? `（重複 ${num(dups)} 件は隠しています）` : ""}` : "";
+    const fails = S.items.filter(x => x.failed && x.st === "idle" && (S.kind === "all" || x.src === S.kind)).length;
+    const hid = [dups && S.hideDup ? `重複 ${num(dups)} 件` : "", fails && !S.showFailed ? `前回失敗 ${num(fails)} 件` : ""].filter(Boolean).join("・");
+    $("#count").textContent = S.items.length ? `${num(rows.length)} 件を表示${hid ? `（${hid}は隠しています）` : ""}` : "";
     $("#bar").hidden = !S.items.length;
     renderBar();
   }
@@ -477,6 +487,14 @@ ${SPEC_TAIL}` };
     await writeAndVerify(x, o, chars);
     setItem(x, "ok", "", { result: o });
   }
+  const PERMANENT = new Set(["no_transcript", "bad_format", "truncated", "prompt_too_large"]);   // やり直しても同じ結果になりやすい失敗
+  async function markFailed(x, msg) {
+    try {
+      await call(T.u, { command: "update_properties", page_id: x.url, properties: { "要約モデル": (FAIL_MARK + "：" + String(msg || "")).slice(0, 200) }, allow_async: false });
+      x.failed = true; x.failNote = String(msg || "");
+      log(`「${x.title.slice(0, 28)}」に失敗の印を付けました（次から一覧に出しません）。`);
+    } catch (e) { log(`「${x.title.slice(0, 28)}」に失敗の印を付けられませんでした（${(e && (e.code || e.message)) || ""}）。`, true); }
+  }
   async function run() {
     const targets = S.items.filter(x => S.sel.has(x.id) && !x.dup && x.st !== "ok");
     if (!targets.length || S.running) return;
@@ -489,6 +507,7 @@ ${SPEC_TAIL}` };
         ng++; const c = e && e.code;
         setItem(x, "ng", c === "cancelled" ? "止めました。" : isLimit(e) ? "Notion の問い合わせ回数の上限に当たりました（状態は「完了」のまま）。" : String((e && e.message) || e).slice(0, 300));
         log(`「${x.title.slice(0, 28)}」：${c || ""} ${(e && e.message) || ""}`.trim(), true);
+        if (PERMANENT.has(c)) await markFailed(x, String((e && e.message) || "").slice(0, 120));
         if (FATAL.has(c)) { fail(e, "要約"); break; }
         if (isLimit(e)) { fail(e, "要約"); break; }
         if (c === "server_unavailable" || c === "upstream_error") { log("書き込みの結果が分かりません。Notion でこのページを確かめてから、やり直してください。", true); break; }
@@ -525,6 +544,7 @@ ${SPEC_TAIL}` };
   $("#kind").addEventListener("change", e => { S.kind = e.target.value; render(); });
   $("#sort").addEventListener("change", e => { S.sort = e.target.value; render(); });
   $("#hideDup").addEventListener("change", e => { S.hideDup = e.target.checked; render(); });
+  $("#showFailed").addEventListener("change", e => { S.showFailed = e.target.checked; if (!S.showFailed) S.items.forEach(x => { if (x.failed && x.st === "idle") S.sel.delete(x.id); }); render(); });
   $("#selAll").addEventListener("click", () => { shown().filter(x => !x.dup && x.st !== "ok").forEach(x => S.sel.add(x.id)); render(); });
   $("#selNone").addEventListener("click", () => { S.sel.clear(); render(); });
   $("#go").addEventListener("click", () => S.demo ? demoRun() : run());
